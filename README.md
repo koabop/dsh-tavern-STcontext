@@ -4,7 +4,7 @@
 
 ## 安装与使用
 
-STcontext v0.10.1 支持 Tavern 插件 API 7 及以上。生成正文还需要宿主提供 `capabilities.bodyGeneration === 1` 和 `bodyGenerator({ prepare, generate })`。更新实际使用的 Tavern Profile 后，请重启酒馆。[上游正文生成接口](https://github.com/flizzywine/dsh-tavern/commit/09620ebe)
+STcontext v0.10.2 支持 Tavern 插件 API 7 及以上。生成正文还需要宿主提供 `capabilities.bodyGeneration === 1` 和 `bodyGenerator({ prepare, generate })`。更新实际使用的 Tavern Profile 后，请重启酒馆。[上游正文生成接口](https://github.com/flizzywine/dsh-tavern/commit/09620ebe)
 
 使用附带 STcontext 的 Tavern 发行包时，在「设置 → DSH Tavern → 插件」启用 STcontext。首次随包安装默认停用，启用后仍可自行选择正文生成方式。已有同名安装的用户可以沿用原来的预设、模型和本局设置。
 
@@ -101,10 +101,11 @@ Copy-Item -LiteralPath '.\lib' -Destination $stcontextTarget -Recurse -Force
 
 - ST 聊天补全的 100001 顺序、启用项、角色、材料 marker 和深度提示词。上游 `reason=normal` 使用 `normal`，`regenerate/retry` 使用 `regenerate`；非空 `injection_trigger` 必须包含当前类型才生效。
 - 支持局部 setvar/getvar、块式 setvar、if/else、基本变量操作、user/char、注释、random/roll、嵌套宏，以及 lastUserMessage/lastCharMessage/lastMessageId。聊天宏只读取本次冻结的可见历史与输入；替换进去的文本不会再次执行宏。全局变量宏也只在本次编译内共享，不读写宿主状态。
-- 原生 `extensions.regex_scripts`；SPreset RegexBinding 只保留原数据，不重复执行。
+- 原生 `extensions.regex_scripts` 的 `/pattern/flags` 允许标志串末尾有空白。校验、历史发送、写入和宿主显示使用同一解释，不改动原始预设；非法或重复标志仍报错。SPreset RegexBinding 只保留原数据，不重复执行。
 - 只有 SPreset 一条执行路径：ST 基础组装 → 可选的 SPreset 处理函数 → 受限助手事件与请求拦截 → 模型调用 → 助手回包处理与 SPreset 输出格式化。普通 ST 预设的扩展阶段为空操作。具体接口和限制见 [兼容契约](docs/compatibility.md)。
 - 昆仑 IDE 1.2r 直接运行导入文件里的助手脚本，支持工具描述承载上下文及 buffer_content 解包；已删除按脚本指纹解析模板的昆仑专用适配器。测试覆盖更改脚本名称和指纹后的同一行为。
 - **Reverie 1.2** 默认剧情可使用原文件。插件读取命定预设助手 v3.18.1 已保存的字数、人称和语言等设置，运行文件内的「消息后处理」脚本，并向模型传递 `Participant:` 停止串。使用时保持输入噪声关闭，选择非工具尾部。远程助手面板、场外讨论和独立辅助生成超出当前支持范围。[设置与限制](docs/compatibility.md#reverie-12-默认剧情)
+- **创世回廊 v0.86** 无需删除正则末尾空格或停用助手脚本。插件可执行用零延迟回调安装的 `fetch` 包装器，处理非流式正文请求和完整回包；不运行浏览器面板、周期心跳或流式抗截断。
 - 面板不再提供模式选择；旧 adapter 设置自动忽略并在下次保存时移除。不支持的内嵌扩展会报错，不回退到忽略扩展的路径。
 - 支持助手事件、registerMacroLike、本次临时变量、ready/pagehide 生命周期及虚拟 fetch。fetch 只在 QuickJS 内处理一次生成请求/完整回包，没有网络能力，不修改宿主全局 fetch。已知 SPreset 引擎加载器按完整内容指纹映射到内置接口；其他远程加载、DOM 操作、日志上传和工具 action 不执行。
 
@@ -124,7 +125,7 @@ Copy-Item -LiteralPath '.\lib' -Destination $stcontextTarget -Recurse -Force
 
 启用的 SPreset 和助手请求钩子可以在本轮请求副本中整理正文、编码材料、合并历史或写入工具说明。请求预览显示实际编译结果；格式化器可从完整工具回包中恢复正文。插件不将显示模板写入模型历史。
 
-每个处理阶段使用新的受限运行时，只通过 JSON 传入数据。默认 SPreset 函数 500 ms，整组助手脚本每阶段 1800 ms、最多 32 个；64 MiB JS 堆、1024 KiB 栈，输入/输出及最终请求各最多 8 MiB。普通助手脚本单脚本最多 512 KiB；包含 UI/DOM 挂载与生成期钩子/ToolManager 的打包型助手脚本单脚本最多 4 MiB，其浏览器 UI 与定时器以惰性内存桩运行，仅生效生成期事件、ToolManager 工具与回复后处理。助手回包阶段用冻结输入、固定时间和随机序列重建请求上下文，逐字验证与编译时捕获的请求相同，再交付完整回包；重放不产生模型调用。外围 Worker 保留编译 20 秒、输出 5 秒超时与取消。网络、文件、进程、模块加载、定时器、宿主 API 和凭据不暴露给脚本。预算在最终改写后按实际消息和工具重新计算。
+每个处理阶段使用新的受限运行时，只通过 JSON 传入数据。默认 SPreset 函数 500 ms，整组助手脚本每阶段 1800 ms、最多 32 个；64 MiB JS 堆、1024 KiB 栈，输入/输出及最终请求各最多 8 MiB。普通助手脚本单脚本最多 512 KiB；包含 UI/DOM 挂载与生成期钩子/ToolManager 的打包型助手脚本单脚本最多 4 MiB，其浏览器 UI 与定时器以惰性内存桩运行，仅生效生成期事件、ToolManager 工具与回复后处理。助手回包阶段用冻结输入、固定时间和随机序列重建请求上下文，逐字验证与编译时捕获的请求相同，再交付完整回包；重放不产生模型调用。外围 Worker 保留编译 20 秒、输出 5 秒超时与取消。网络、文件、进程、模块加载、真实定时器、宿主 API 和凭据不暴露给脚本。预算在最终改写后按实际消息和工具重新计算。
 
 插件在隔离的 QuickJS 环境执行预设生成相关逻辑。脚本菜单、控制台和外部服务不随插件加载。消息里的 HTML 面板由宿主隔离渲染，其外观和交互取决于宿主支持的前端接口。
 
@@ -142,7 +143,9 @@ ZIP 包含 `package.json`、`index.mjs`、`client.js`、完整 `lib/` 和根目�
 
 ## 验证
 
-真实样本可通过环境变量指定。`STCONTEXT_LYRA_FIXTURE` 覆盖天琴座的行动面板与深度 9/10 历史切换；`STCONTEXT_WAVE_FIXTURE` 覆盖浪潮的工具及文本输出；`STCONTEXT_MEOWSSIAH_FIXTURE` 覆盖猫神 2.1 的连续两轮工具历史。样本保存在本机，测试使用固定回包。
+将 `STCONTEXT_GENESIS_FIXTURE` 指向创世回廊 v0.86 原文件，运行 `node --test tests/deferred-fetch-fixture.test.mjs`，可离线验证原样导入、实际安装请求包装器、生成与重生成、历史隐藏和显示美化。
+
+其他真实样本也可通过环境变量指定。`STCONTEXT_LYRA_FIXTURE` 覆盖天琴座的行动面板与深度 9/10 历史切换；`STCONTEXT_WAVE_FIXTURE` 覆盖浪潮的工具及文本输出；`STCONTEXT_MEOWSSIAH_FIXTURE` 覆盖猫神 2.1 的连续两轮工具历史。样本保存在本机，测试使用固定回包。
 
 将 `STCONTEXT_REVERIE_FIXTURE` 指向 Reverie 1.2 原文件后，运行 `node --test tests/plugin.test.mjs tests/protocol.test.mjs` 可验证导入、默认剧情生成和重生成。测试检查当前玩家输入、动态材料、停止串、聊天显示，以及深度 10 发送旧正文、深度 11 切换为摘要。协议测试还检查 OpenAI 保留三段原消息，以及 Gemini 按 SillyTavern 的顺序合并尾部文本。模型使用固定回包。
 

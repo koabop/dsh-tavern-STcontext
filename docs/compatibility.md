@@ -65,11 +65,17 @@ SPreset 函数可以是普通函数或箭头函数，支持能够在预算内完
 | registerMacroLike/unregisterMacroLike | 处理预设文本；自定义 `{{...}}` 可延迟到请求钩子，最终残留则失败 |
 | getVariables/replaceVariables/insertOrAssignVariables/updateVariablesWith | chat/global/preset/script 本次内存表，初始 chat/global 为预设宏变量；不是宿主存档变量；script 以脚本 ID 隔离 |
 | getScriptId、getPreset('in_use')、getChatMessages、SillyTavern.getContext | 当前预设和可见聊天的副本；预设使用助手的 settings/prompts/prompts_unused 结构，只提供已知映射的设置；聊天支持数字/范围、负数索引和 role/hide_state 筛选，include_swipes 明确拒绝（打包脚本可捕获错误）；不提供存档写入接口。`SillyTavern.getContext().ToolManager` 支持 `registerFunctionTool`/`unregisterFunctionTool` 注册输出工具 |
-| window/parent/top、ready、pagehide、DOM/UI 桩 | 全部指向私有 QuickJS 全局，ready 初始化、回包结束 pagehide；打包脚本挂载的 DOM/jQuery/CSS/UI 以内存桩运行，外部网络请求与外部 `<script>` 加载明确拦截 |
+| window/parent/top、ready、pagehide、DOM/UI 桩 | 只访问 QuickJS 内的虚拟窗口，ready 初始化、回包结束 pagehide；打包脚本和已识别的延迟请求包装器挂载的 DOM/jQuery/CSS/UI 以内存桩运行，外部网络请求与外部 `<script>` 加载明确拦截 |
 | fetch、Request/Response/Headers、ReadableStream、UTF-8 编解码 | 仅供本次 `/api/backends/chat-completions/generate` 虚拟 POST；完整 JSON 回包，不提供网络与 SSE；其他 URL、额外请求、凭据及传输选项明确拒绝 |
 | localStorage | 每次执行独立的内存表，不访问浏览器存储，不跨生成保存 |
 
 助手接受普通 JavaScript 脚本，也接受仅导出本脚本命名绑定的模块（如 `export function f() {}` 或 `export { f }`）。模块代码在私有的异步严格模式作用域中初始化。静态导入、跨文件转出、默认导出、动态加载及 `import.meta` 超出支持范围。最多 32 个启用脚本；普通助手脚本每个不超过 512 KiB；包含 UI/DOM 挂载与生成期事件/ToolManager 的打包型助手脚本单脚本上限放宽至 4 MiB，其浏览器 UI 与定时器以惰性内存桩运行，仅生效生成期事件、ToolManager 工具与回复后处理。整组助手初始化/请求或回包处理各有 1800 ms 时限。父 Worker 的取消及超时仍有效。
+
+对于用 `setTimeout(fn, 0)`（或省略延迟）初始化、在回调中直接或通过可追踪的本地函数安装 `fetch` 包装器的脚本，插件为**该脚本**提供内存 UI 和启动队列，其他助手不会因此获得定时器。
+
+- 零延迟回调按注册顺序执行，支持 `clearTimeout`。每个处理阶段合计最多注册 64 次，取消也计数。正延迟和初始化结束后的 `setTimeout` 不受支持；周期计时只返回句柄，不运行回调。
+- 请求仍是唯一的虚拟 POST 和一个完整 JSON 回包，不模拟 SSE 心跳或流式修复。虚拟 `Request`、其 `clone()` 和 `fetch` 可携带沙箱 `AbortController` 创建的 `signal`。已取消的请求被拒绝；信号不传给模型服务商，也不替代宿主停止操作。
+- 编译、回包重放使用相同的启动顺序。本轮初始化未安装包装器时，请求预览会提示检查启用条件。不能静态识别的脚本沿用原规则，不会因运行失败而跳过脚本重试。
 
 打包型脚本中以字符串字面量出现的同源 `/api/...` 路径（除虚拟生成接口 `/api/backends/chat-completions/generate` 外）会在导入报告中以警告列出，如记忆/世界书编辑、聊天回读等依赖酒馆后端的接口。运行时对这些路径的 `fetch` 抛出可捕获的「本地管理接口未启用」错误，脚本通常会自行降级。该检查只做静态引用扫描，不能证明路径一定被调用（脚本可能只是打包了引用它的库代码），也不会阻止保存或生成；报告最多列出 12 个路径并注明总数。
 
