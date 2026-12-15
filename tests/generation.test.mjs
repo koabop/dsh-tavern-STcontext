@@ -29,6 +29,13 @@ test('isolated generation sends exact messages and tool descriptions without add
   assert.equal(h.sent[0].system, '')
 })
 
+test('native calls use a new STcontext session even for repeated generation in the same game', async () => {
+  const h = harness([{ type: 'text-delta', text: '正文' }, { type: 'finish', reason: { kind: 'stop' } }])
+  await Promise.all([h.run(base), h.run(base)])
+  for (const call of h.sent) assert.match(call.sessionId, /^dsh-stcontext:[0-9a-f-]{36}$/i)
+  assert.notEqual(h.sent[0].sessionId, h.sent[1].sessionId)
+})
+
 test('text block-end replaces streamed deltas, and incomplete/tool protocol failures are rejected', async () => {
   const h = harness([{ type: 'text-delta', index: 0, text: '正文' }, { type: 'block-end', index: 0, block: { type: 'text', text: '正文' } }, { type: 'finish', reason: { kind: 'stop' } }])
   assert.equal((await h.run(base)).text, '正文')

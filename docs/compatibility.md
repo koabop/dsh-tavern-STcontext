@@ -118,6 +118,10 @@ Meowssiah 的已知 SPreset 远程引擎加载器按完整源码 SHA-256 映射�
 
 强制工具选择、签名等扩展控制也使用兼容发送接口。插件读取公开服务商目录与 settings.describe 配置，使用同次 prepareCall 校验模型与预算，确认配置未变化后单次发送。预算使用最终提供商 JSON，计入历史参数、结果、工具描述及签名。此路径不经过 DSH 的 llm/stream 中间件、重试、缓存和 OAuth 刷新；宿主负责正文生成回调、冻结材料、取消和结算。
 
+普通 DSH 请求每次使用独立的 `dsh-stcontext:<UUID>` 会话标识，不复用游玩会话。兼容发送不附加该标识；预算和发送时都会从 JSON 字符串值中移除未配对的 UTF-16 代理码元，保留完整的表情符号等字符，不改写原始历史。
+
+使用 OpenAI 兼容发送时，如果酒馆通过 `llm-pi-ai/request-payload` 提供了当前模型的上游服务商列表（如 NanoGPT、OpenRouter），插件会在预算检查前读取一次，在普通 JSON 和 SSE 请求中传递 `provider.only` 和 `provider.allow_fallbacks`。宿主没有提供有效列表时不添加 `provider`；Gemini 不使用这项路由。
+
 | 服务商协议 | 发送形式及限制 |
 | --- | --- |
 | openai-completions | `/chat/completions`，默认 `stream=false`；开启「API 流式传输」后发送 `stream=true` 并以 SSE 接收（`compat.supportsUsageInStreaming=true` 时附加 `stream_options.include_usage=true`）。停止串放在顶层 `stop`，历史与签名扩展原样发送。toolConfig 转为等价 tool_choice；ANY 的单工具限制转为指定函数，全部工具转为 required，多个但非全部的子集明确拒绝 |

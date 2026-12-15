@@ -37,7 +37,11 @@ async function setup(privateText = text) {
 test('workbench discovery distinguishes same-name libraries, current game and private IDs; no settings or prompt dumps', async () => {
   const s = await setup();
   assert.ok(s.ready()); assert.equal(s.tools.size, 4);
-  assert.match(await readFile(resolve(s.skillRoot, 'stcontext-preset/SKILL.md'), 'utf8'), /name: stcontext-preset/);
+  const skill = await readFile(resolve(s.skillRoot, 'stcontext-preset/SKILL.md'), 'utf8');
+  assert.match(skill, /name: stcontext-preset/);
+  assert.match(skill, /tavern_preset.*action: "read".*tavern_preset.*action: "update"/);
+  assert.match(s.tools.get('stcontext_read_private_preset').description, /tavern_preset.*action="read"/);
+  assert.match(s.tools.get('stcontext_patch_private_preset').description, /tavern_preset.*action="update"/);
   for (const [name, def] of s.tools) {
     assert.deepEqual(s.modes.get(name), ['card']); assert.ok(s.skills.get(name).includes('debug-card'));
     assert.equal(def.when(exec), true); assert.equal(def.when({ agent: { session: { preset: 'other' } } }), false);

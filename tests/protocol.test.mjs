@@ -32,7 +32,7 @@ const openaiDefaults = {
   zaiToolStream: false, supportsOpenAIGrammarTools: false, supportsMidConvoSystemMessages: false,
   supportsMidConvoToolAdditions: false, sendSessionAffinityHeaders: false, sessionAffinityFormat: 'openai',
 };
-function harness({ api = 'openai-completions', reply, capacity = 128000, fetchImpl, profile: additions = {}, beforePrepare } = {}) {
+function harness({ api = 'openai-completions', reply, capacity = 128000, fetchImpl, profile: additions = {}, beforePrepare, waterfall } = {}) {
   const sent = [], profile = { api, baseURL: 'https://provider.invalid/v1', apiKeyEnv: 'TEST_API_KEY', ...additions };
   let nativeCalls = 0, credentialReads = 0;
   const llm = {
@@ -44,7 +44,7 @@ function harness({ api = 'openai-completions', reply, capacity = 128000, fetchIm
         async *stream() { nativeCalls++; assert.fail('extended protocols must never fall back to the native adapter'); } };
     },
   };
-  const ctx = { llm, get: name => ({ settings: { describe: () => [{ ns: 'models', revision: 1, value: { providers: { configured: profile } } }] },
+  const ctx = { llm, waterfall, get: name => ({ settings: { describe: () => [{ ns: 'models', revision: 1, value: { providers: { configured: profile } } }] },
     credentials: { async resolve(ref) { credentialReads++; assert.equal(ref, 'TEST_API_KEY'); return { value: 'synthetic-test-key' }; } } })[name] };
   const transport = createProtocolTransport(ctx, { fetchImpl: fetchImpl || (async (url, options) => {
     sent.push({ url, ...options, json: JSON.parse(options.body) });
@@ -102,6 +102,48 @@ test('OpenAI dispatch preserves exact history/signatures and converts forced cho
   assert.equal(result.toolCalls[0].arguments, '{"body":"新正文"}');
   assert.ok(!JSON.stringify(result).includes('synthetic-test-key'));
   assert.deepEqual(h.counts(), { nativeCalls: 0, credentialReads: 1 });
+});
+
+test('OpenAI captures only the selected model routing before budgeting, without exposing the request to the hook', async () => {
+  const probes = [], only = [' alpha ', '', null, 'beta', 'alpha'];
+  const h = harness({ profile: { baseURL: 'https://provider.invalid/v1/' },
+    waterfall(event, model, payload, next) {
+      probes.push({ event, model, payload });
+      return { ...next(), provider: { only, allow_fallbacks: false, allowFallbacks: true, extra: 'ignored' }, messages: [] };
+    },
+    beforePrepare: () => only.push('late'),
+  });
+  const r = request();
+  await h.run({ request: r });
+  assert.deepEqual(probes, [{ event: 'llm-pi-ai/request-payload', model: { ...r.model, baseURL: 'https://provider.invalid/v1' }, payload: {} }]);
+  assert.deepEqual(h.sent[0].json.provider, { only: ['alpha', 'beta'], allow_fallbacks: false });
+  assert.deepEqual(h.sent[0].json.messages, r.messages);
+  assert.equal(h.sent[0].json.sessionId, undefined);
+});
+
+test('absent, empty or unsupported routing does not add provider, and Gemini never probes the hook', async () => {
+  for (const waterfall of [undefined, () => ({ provider: { only: [' ', 1] } }), () => { throw new Error('unsupported'); }]) {
+    const h = harness({ waterfall });
+    await h.run({ request: request() });
+    assert.ok(!Object.hasOwn(h.sent[0].json, 'provider'));
+  }
+  let probes = 0;
+  const h = harness({ api: 'google-generative-ai', waterfall() { probes++; } });
+  await h.run({ request: request() });
+  assert.equal(probes, 0);
+  assert.ok(!Object.hasOwn(h.sent[0].json, 'provider'));
+});
+
+test('protocol JSON strips unpaired surrogates without changing emoji or source messages', async () => {
+  for (const api of ['openai-completions', 'google-generative-ai']) {
+    const h = harness({ api }), r = request();
+    const source = '前\uD800😊\uDC00后';
+    r.messages[0].content = source;
+    await h.run({ request: r });
+    const body = h.sent[0].json;
+    assert.equal(body.messages?.[0].content ?? body.contents[0].parts[0].text, '前😊后');
+    assert.equal(r.messages[0].content, source);
+  }
 });
 
 test('Gemini dispatch maps historical tool calls/results and signature to native parts', async () => {
@@ -495,6 +537,7 @@ test('OpenAI SSE streaming reassembles split UTF-8, CRLF, text, tool calls, usag
   ];
   const withUsage = harness({
     profile: { compat: { supportsUsageInStreaming: true } },
+    waterfall: () => ({ provider: { only: ['alpha'], allowFallbacks: true } }),
     fetchImpl: async (url, options) => {
       withUsage.sent.push({ url, ...options, json: JSON.parse(options.body) });
       return sseResponse(chunks);
@@ -503,6 +546,7 @@ test('OpenAI SSE streaming reassembles split UTF-8, CRLF, text, tool calls, usag
   const result = await withUsage.run({ request: request(), apiStreaming: true });
   assert.equal(withUsage.sent.length, 1);
   assert.equal(withUsage.sent[0].json.stream, true);
+  assert.deepEqual(withUsage.sent[0].json.provider, { only: ['alpha'], allow_fallbacks: true });
   assert.deepEqual(withUsage.sent[0].json.stream_options, { include_usage: true });
   assert.equal(withUsage.sent[0].headers.get('accept'), 'text/event-stream');
   assert.equal(result.text, '前新正文😊');

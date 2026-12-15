@@ -61,7 +61,7 @@ export async function runHostGeneration({ mode, presetText, stream, userText = '
   const copy = structuredClone, revisions = new Map();
   let state = { id: 'chat', sessionId: 'session', cardPath: 'cards/test.json', cardName: '角色', mode: 'story',
     regexOverrides: { preset: { overridden: false } },
-    messages: [{ role: 'assistant', greeting: true, turn: 1, text: 'summary', projectionText: '完整历史正文' }],
+    messages: [{ role: 'assistant', greeting: true, turn: 1, text: '开场模型正文', projectionText: '完整历史正文', sourceText: '原始开场源文' }],
     cardContextSnapshot: '已解析人物设定', macroState: { userName: '玩家', local: {}, global: {} }, variables: { hp: 10 }, posture: '起点', _storageRevision: 1 };
   revisions.set(1, copy(state));
   const store = {
@@ -80,12 +80,15 @@ export async function runHostGeneration({ mode, presetText, stream, userText = '
     bodyGeneration: () => generation.route('session'), prepareBodyGeneration: () => generation.prepare('session'),
     planner: { plan: async () => ({ text: '写作要求' }) }, projectReply: projectReplyLayers,
     resolvePresetRegexScripts: async () => [presetRule, overriddenRule, contextRule] });
-  let pluginData;
+  let pluginData, publicMaterials;
   const handlers = new Map();
   apply({ get: () => undefined, tavern: { ...rulingFixture.tavern, capabilities: { bodyGeneration: 1, bodyProjection: 1 }, handle: (name, callback) => handlers.set(name, callback),
     getPluginDataLimits: () => ({ maxBytes: 256 * 1024 * 1024 }),
     readPluginData: async () => copy(pluginData), savePluginData: async ({ data }) => { pluginData = copy(data); },
-    bodyGenerator: entry => providers.register('dsh-tavern-STcontext', entry) },
+    bodyGenerator: entry => providers.register('dsh-tavern-STcontext', { ...entry, generate(input) {
+      publicMaterials = copy(input.materials);
+      return entry.generate(input);
+    } }) },
     get agents() { assert.fail('plugin generation must be independent of foreground selection'); },
     llm: { async prepareCall(config, signal, configure) {
       return { config: configure(config, { context: { contextWindow: 128000 } }), async *stream(request) { yield* stream(request); } };
@@ -99,7 +102,7 @@ export async function runHostGeneration({ mode, presetText, stream, userText = '
   let turn = 1;
   const nextTurn = async text => {
     const result = await playTurn({ turn: ++turn, userText: text, mode, turns, call, store, generation, createForegroundHandoff, registerTurnLifecycleHooks });
-    return { ...result, saved: state.messages.at(-1) };
+    return { ...result, saved: state.messages.at(-1), publicMaterials };
   };
   return { ...(await nextTurn(userText)), nextTurn, call, supportsHostRegex, projectReplyHistory, state: () => state };
 }
