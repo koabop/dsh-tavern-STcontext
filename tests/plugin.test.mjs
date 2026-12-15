@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { apply, name } from '../index.mjs';
 import { materials, preset } from './fixtures/materials.mjs';
 import { restoreGenerationConfig } from '../lib/generation-config.mjs';
@@ -532,4 +534,89 @@ test('helper request/response interception survives the real worker boundary and
   assert.equal(preview.report.protocol, 'spreset');
   assert.ok(JSON.parse(preview.text).request.tools[0].name.startsWith('body_'));
   assert.ok(!preview.text.includes('helperState'));
+});
+
+test('apiStreaming freezes per operation, stays out of compiled requests and records apiTransport in preview', async () => {
+  const f = fixture();
+  await importPreset(f);
+  await f.call('settings', { apiStreaming: true });
+  const frozen = await f.prepare();
+  assert.equal(frozen.settings.apiStreaming, true);
+  await f.call('settings', { apiStreaming: false });
+  await f.generate(() => ({ text: '普通正文' }), frozen);
+  const preview = await f.call('request', { gameId: 'test' });
+  assert.equal(preview.report.apiTransport, 'dsh');
+  assert.equal(Object.hasOwn(JSON.parse(preview.text).request, 'apiStreaming'), false);
+  assert.equal(restoreGenerationConfig(frozen).settings.apiStreaming, true);
+});
+
+test('end-to-end compatibility generation switches between JSON and SSE and freezes the switch at prepare', async t => {
+  const seen = [];
+  const server = createServer(async (req, res) => {
+    const chunks = []; for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    seen.push({ url: req.url, stream: body.stream, accept: req.headers.accept });
+    if (body.stream) {
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+      res.write('data: {"choices":[{"delta":{"content":"流式"}}]}\n\n');
+      res.write('data: {"choices":[{"delta":{"content":"正文"},"finish_reason":"stop"}]}\n\n');
+      res.end('data: [DONE]\n\n');
+    } else {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '整包正文' } }] }));
+    }
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const baseURL = 'http://127.0.0.1:' + server.address().port + '/v1';
+
+  let saved, generator;
+  const handlers = new Map();
+  const tavern = {
+    apiVersion: 7, capabilities: { bodyGeneration: 1, bodyProjection: 1 },
+    getPluginDataLimits: () => ({ maxBytes: 256 * 1024 * 1024 }),
+    readPluginData: async () => structuredClone(saved),
+    savePluginData: async ({ data }) => { saved = structuredClone(data); },
+    handle: (key, fn) => handlers.set(key, fn), onGameRemoved() {},
+    bodyGenerator: entry => { generator = entry; },
+  };
+  const llm = {
+    listConfigurableProviders: () => [{ provider: 'configured', settingsNs: 'models', settingsPath: ['providers', 'configured'], declared: true }],
+    async prepareCall(config, _signal, configure) {
+      const { provider, model, ...controls } = config;
+      return { config: { ...configure(controls, { context: { contextWindow: 128000 } }), provider, model },
+        async *stream() { assert.fail('must use protocol transport when stop is present'); } };
+    },
+  };
+  const services = {
+    settings: { describe: () => [{ ns: 'models', revision: 1, value: { providers: { configured: { api: 'openai-completions', baseURL, apiKeyEnv: 'K' } } } }] },
+    credentials: { resolve: async () => ({ value: 'synthetic-key' }) },
+  };
+  apply({ tavern, llm, get: key => services[key] });
+  const call = (key, value) => handlers.get('dsh-tavern-stcontext/' + key)(value);
+
+  const stopPreset = structuredClone(preset);
+  stopPreset.extensions.SPreset = { FinalRequestProcessing: { enabled: true, script: '({request}) => ({ ...request, stop: ["END"] })' } };
+  const text = JSON.stringify(stopPreset), { id } = await call('upload/begin', { name: 'stop.json', size: text.length });
+  await call('upload/chunk', { id, index: 0, text });
+  await call('upload/finish', { id });
+  await call('settings', { model: { provider: 'configured', model: 'story' } });
+
+  const jsonConfig = await generator.prepare({ gameId: 'test', reason: 'normal', signal: new AbortController().signal });
+  await call('settings', { apiStreaming: true });
+  const sseConfig = await generator.prepare({ gameId: 'test', reason: 'normal', signal: new AbortController().signal });
+  await call('settings', { apiStreaming: false });
+
+  const jsonOut = await generator.generate({ materials, config: jsonConfig, signal: new AbortController().signal });
+  assert.equal(jsonOut.text, '整包正文');
+  assert.equal((await call('request', { gameId: 'test' })).report.apiTransport, 'json');
+
+  const sseOut = await generator.generate({ materials, config: sseConfig, signal: new AbortController().signal });
+  assert.equal(sseOut.text, '流式正文');
+  assert.equal((await call('request', { gameId: 'test' })).report.apiTransport, 'sse');
+
+  assert.deepEqual(seen, [
+    { url: '/v1/chat/completions', stream: false, accept: 'application/json' },
+    { url: '/v1/chat/completions', stream: true, accept: 'text/event-stream' },
+  ]);
 });

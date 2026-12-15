@@ -60,14 +60,25 @@ test('injection choices default off in legacy settings and persist independently
 
 test('invalid injection choices reject the entire settings patch without coercion', async () => {
   const tavern = fakeTavern(), store = createPresetStore(tavern);
-  await store.settings({ injectNarrativeDamper: true, injectFateDice: true, personaDescription: '原设定' });
+  await store.settings({ apiStreaming: true, injectNarrativeDamper: true, injectFateDice: true, personaDescription: '原设定' });
   const before = await tavern.readPluginData();
-  for (const key of ['injectNarrativeDamper', 'injectFateDice']) {
+  for (const key of ['apiStreaming', 'injectNarrativeDamper', 'injectFateDice']) {
     for (const invalid of ['true', 'false', '', 0, 1, undefined, {}, []]) {
-      await assert.rejects(store.settings({ injectNarrativeDamper: false, injectFateDice: false, [key]: invalid, personaDescription: '不应保存' }), new RegExp(key));
+      await assert.rejects(store.settings({ apiStreaming: false, injectNarrativeDamper: false, injectFateDice: false, [key]: invalid, personaDescription: '不应保存' }), new RegExp(key));
       assert.deepEqual(await tavern.readPluginData(), before);
     }
   }
+});
+
+test('apiStreaming defaults off, persists across reloads, survives unrelated saves and clears cleanly', async () => {
+  const tavern = fakeTavern(), store = createPresetStore(tavern);
+  assert.equal((await store.list()).settings.apiStreaming, undefined);
+  assert.deepEqual((await store.settings({ apiStreaming: true, maxTokens: 2048 })).settings, { apiStreaming: true, maxTokens: 2048 });
+  assert.equal((await createPresetStore(tavern).list()).settings.apiStreaming, true);
+  assert.deepEqual((await store.settings({ temperature: .7 })).settings, { apiStreaming: true, maxTokens: 2048, temperature: .7 });
+  assert.deepEqual((await store.settings({ apiStreaming: false })).settings, { maxTokens: 2048, temperature: .7 });
+  assert.deepEqual((await store.settings({ apiStreaming: true })).settings, { apiStreaming: true, maxTokens: 2048, temperature: .7 });
+  assert.deepEqual((await store.settings({ apiStreaming: null })).settings, { maxTokens: 2048, temperature: .7 });
 });
 
 async function readAll(store, id, first, kind = 'read') {

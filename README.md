@@ -4,7 +4,7 @@
 
 ## 安装与使用
 
-STcontext v0.10.2 支持 Tavern 插件 API 7 及以上。生成正文还需要宿主提供 `capabilities.bodyGeneration === 1` 和 `bodyGenerator({ prepare, generate })`。更新实际使用的 Tavern Profile 后，请重启酒馆。[上游正文生成接口](https://github.com/flizzywine/dsh-tavern/commit/09620ebe)
+STcontext v0.10.3 支持 Tavern 插件 API 7 及以上。生成正文还需要宿主提供 `capabilities.bodyGeneration === 1` 和 `bodyGenerator({ prepare, generate })`。更新实际使用的 Tavern Profile 后，请重启酒馆。[上游正文生成接口](https://github.com/flizzywine/dsh-tavern/commit/09620ebe)
 
 使用附带 STcontext 的 Tavern 发行包时，在「设置 → DSH Tavern → 插件」启用 STcontext。首次随包安装默认停用，启用后仍可自行选择正文生成方式。已有同名安装的用户可以沿用原来的预设、模型和本局设置。
 
@@ -27,7 +27,7 @@ STcontext v0.10.2 支持 Tavern 插件 API 7 及以上。生成正文还需要�
 
 当前自动生成接口只支持文本输入；本轮带附件时会明确报错，不会忽略附件继续生成。
 
-在 STcontext 面板选择正文模型及其支持的推理强度，生成和重生成均使用此设置。模型选择与预算使用 DSH 的 `llm.prepareCall`、`listProviders`、`listModels`，可选复用 `tokenMeter`。普通请求由 DSH 发送。若预设只额外要求停止串，DSH 的 `deepseek-official` 和 `deepseek-account` 可直接传递。其他服务商的停止串，以及强制工具选择或签名请求，使用下文的 OpenAI 或 Gemini 兼容发送接口，需要公开的 `listConfigurableProviders`、`settings.describe` 和相应的认证配置。插件负责预算检查、取消和响应校验，宿主负责正文生命周期和结算。
+在 STcontext 面板选择正文模型及其支持的推理强度，生成和重生成均使用此设置。模型选择与预算使用 DSH 的 `llm.prepareCall`、`listProviders`、`listModels`，可选复用 `tokenMeter`。普通请求由 DSH 发送。若预设只额外要求停止串，DSH 的 `deepseek-official` 和 `deepseek-account` 可直接传递。其他服务商的停止串，以及强制工具选择或签名请求，使用下文的 OpenAI 或 Gemini 兼容发送接口，需要公开的 `listConfigurableProviders`、`settings.describe` 和相应的认证配置。兼容发送默认使用非流式完整 JSON；在「生成设置」勾选「API 流式传输」并保存后，兼容发送改用 SSE 分段接收并在全部收完后校验和后处理，聊天仍一次性显示正文。插件负责预算检查、取消和响应校验，宿主负责正文生命周期和结算。
 
 从 0.2.x 升级后，原有的前台/后台跟随设置需要在面板重新选择并保存。没有选择模型时不会发送正文请求；已选模型不可用时直接报错，不自动切换。模型列表可单独刷新；个别服务商读取失败不会影响其他服务商的模型选择。
 
@@ -113,7 +113,7 @@ Copy-Item -LiteralPath '.\lib' -Destination $stcontextTarget -Recurse -Force
 
 支持预置 assistant.tool_calls / tool 历史、auto/none/required/指定函数选择、Gemini toolConfig，以及 thoughtSignature、signature、extra_content.google.thoughtSignature。工具历史验证调用 ID、名称与结果配对，签名别名冲突和选择冲突均报错；历史调用不会执行。Meowssiah 1.9.12 原文件已通过编译和两种协议的模拟生成、输出格式化测试。
 
-兼容发送支持明确配置 `api` 与 `baseURL` 的 `openai-completions`（Chat Completions）和 `google-generative-ai`（Gemini）；原生 google 可沿用目录中的默认 API 地址。只使用 API Key 或配置中的认证头，不读取凭据文件，不复用 OAuth。OpenAI 风格消息的签名扩展原样保留，Gemini 转为原生 functionCall/functionResponse/thoughtSignature；服务商仍需接受相应字段及签名值。其他协议、无法表达的选择子集、未实现的 compat 设置会拒绝发送。此接口只发一次完整 JSON 请求，不走 DSH 的流式中间件、重试或 OAuth 刷新；不修改宿主或全局网络函数。详细限制见[兼容契约](docs/compatibility.md)。
+兼容发送支持明确配置 `api` 与 `baseURL` 的 `openai-completions`（Chat Completions）和 `google-generative-ai`（Gemini）；原生 google 可沿用目录中的默认 API 地址。只使用 API Key 或配置中的认证头，不读取凭据文件，不复用 OAuth。OpenAI 风格消息的签名扩展原样保留，Gemini 转为原生 functionCall/functionResponse/thoughtSignature；服务商仍需接受相应字段及签名值。其他协议、无法表达的选择子集、未实现的 compat 设置会拒绝发送。此接口默认接收完整 JSON，开启「API 流式传输」后使用 SSE 分段接收（仍需收到完整结束回执才采用正文）；两种方式均不走 DSH 的流式中间件、重试或 OAuth 刷新，不修改宿主或全局网络函数，可在「查看本次请求」中查看本轮实际传输方式。详细限制见[兼容契约](docs/compatibility.md)。
 
 标准 OpenAI 的 `thinkingFormat: openai`、已知关闭的 compat 开关和空配置项不会阻止发送；仍不支持的有效选项会在报错中列出具体字段名。无需为了使用预设而删除服务商的默认兼容配置。
 

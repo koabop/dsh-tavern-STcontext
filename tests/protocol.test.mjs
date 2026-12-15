@@ -468,3 +468,195 @@ test('original Meowssiah compiles, dispatches both protocol bodies and formats t
     assert.ok(output.text.includes('完整测试正文'));
   }
 });
+
+function sseResponse(parts, headers = { 'content-type': 'text/event-stream; charset=utf-8' }) {
+  const encoder = new TextEncoder();
+  return new Response(new ReadableStream({
+    start(controller) {
+      for (const part of parts) controller.enqueue(typeof part === 'string' ? encoder.encode(part) : part);
+      controller.close();
+    },
+  }), { status: 200, headers });
+}
+
+test('OpenAI SSE streaming reassembles split UTF-8, CRLF, text, tool calls, usage and stream_options', async () => {
+  const utf8 = Buffer.from('新正文😊', 'utf8');
+  const splitA = Buffer.concat([Buffer.from('data: {"choices":[{"delta":{"content":"前'), utf8.subarray(0, 2)]);
+  const splitB = Buffer.concat([utf8.subarray(2), Buffer.from('"}}]}\r')]);
+  const chunks = [
+    ': keep-alive\r\n\r\n',
+    'data: \n\n',
+    splitA, splitB,
+    '\n\r\n',
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_s","type":"function","function":{"name":"story","arguments":"{\\"body\\":"}}]}}]}\n\n',
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"流式正文\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+    'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8,"total_tokens":20}}\n\n',
+    'data: [DONE]\n\n',
+  ];
+  const withUsage = harness({
+    profile: { compat: { supportsUsageInStreaming: true } },
+    fetchImpl: async (url, options) => {
+      withUsage.sent.push({ url, ...options, json: JSON.parse(options.body) });
+      return sseResponse(chunks);
+    },
+  });
+  const result = await withUsage.run({ request: request(), apiStreaming: true });
+  assert.equal(withUsage.sent.length, 1);
+  assert.equal(withUsage.sent[0].json.stream, true);
+  assert.deepEqual(withUsage.sent[0].json.stream_options, { include_usage: true });
+  assert.equal(withUsage.sent[0].headers.get('accept'), 'text/event-stream');
+  assert.equal(result.text, '前新正文😊');
+  assert.deepEqual(result.toolCalls, [{ id: 'call_s', name: 'story', arguments: '{"body":"流式正文"}' }]);
+  assert.equal(result.finishReason, 'tool-calls');
+  assert.deepEqual(result.usage, { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 });
+
+  const withoutUsage = harness({
+    fetchImpl: async (url, options) => {
+      withoutUsage.sent.push({ url, ...options, json: JSON.parse(options.body) });
+      return sseResponse(chunks);
+    },
+  });
+  await withoutUsage.run({ request: request(), apiStreaming: true });
+  assert.equal(withoutUsage.sent[0].json.stream, true);
+  assert.equal(withoutUsage.sent[0].json.stream_options, undefined);
+});
+
+test('Gemini SSE streaming uses streamGenerateContent?alt=sse and preserves thoughts, text, tool calls and usage', async () => {
+  const events = [
+    'data: {"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"思考中"}]}}]}\n\n',
+    'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"第一段"}]}}]}\n\n',
+    'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"第二段"},{"functionCall":{"id":"g1","name":"story","args":{"body":"正文"}}}]}}]}\n\n',
+    'data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":10}}\n\n',
+  ];
+  const h = harness({
+    api: 'google-generative-ai',
+    fetchImpl: async (url, options) => {
+      h.sent.push({ url, ...options, json: JSON.parse(options.body) });
+      return sseResponse(events);
+    },
+  });
+  const result = await h.run({ request: request(), apiStreaming: true });
+  assert.equal(h.sent[0].url, 'https://provider.invalid/v1/models/story-model:streamGenerateContent?alt=sse');
+  assert.equal(h.sent[0].headers.get('accept'), 'text/event-stream');
+  assert.equal(h.sent[0].json.stream, undefined);
+  assert.equal(result.text, '第一段第二段');
+  assert.deepEqual(result.toolCalls, [{ id: 'g1', name: 'story', arguments: { body: '正文' } }]);
+  assert.equal(result.finishReason, 'tool-calls');
+  assert.deepEqual(result.usage, { promptTokenCount: 20, candidatesTokenCount: 10 });
+});
+
+test('SSE streaming rejects interrupted, malformed, non-SSE, JSON-fallback and provider failure streams', async () => {
+  const cases = [
+    ['openai-completions', ['data: {"choices":[{"delta":{"content":"半截"}}]}\n\n', 'data: [DONE]\n\n'], 'STREAM_INTERRUPTED'],
+    ['openai-completions', ['data: {"choices":[{"delta":{"content":"半截"}}]}\n\n'], 'STREAM_INTERRUPTED'],
+    ['openai-completions', ['data: {"choices":[{"delta":{"content":"截断'], 'INVALID_RESPONSE'],
+    ['openai-completions', ['<html>502 Bad Gateway</html>'], 'INVALID_RESPONSE'],
+    ['openai-completions', ['data: {"choices":[{"delta":{"tool_calls":[null]},"finish_reason":"content_filter"}]}\n\n'], 'CONTENT_FILTERED'],
+    ['openai-completions', ['data: {"choices":[{"delta":{"content":"被截断"},"finish_reason":"length"}]}\n\n'], 'OUTPUT_LIMIT'],
+    ['openai-completions', ['data: {"choices":[{"delta":{"refusal":"private refusal"},"finish_reason":"stop"}]}\n\n'], 'MODEL_REFUSAL'],
+    ['openai-completions', ['data: {"choices":[{"delta":{"reasoning_content":"private thought"},"finish_reason":"stop"}]}\n\n'], 'REASONING_ONLY'],
+    ['openai-completions', ['data: {"error":{"code":"insufficient_quota","message":"private"}}\n\n'], 'QUOTA_EXCEEDED'],
+    ['google-generative-ai', ['data: {"candidates":[{"content":{"parts":[{"text":"半截"}]}}]}\n\n'], 'STREAM_INTERRUPTED'],
+    ['google-generative-ai', ['data: {"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}\n\n'], 'CONTENT_FILTERED'],
+    ['google-generative-ai', ['data: {"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"截断"}]}}]}\n\n'], 'OUTPUT_LIMIT'],
+    ['google-generative-ai', ['data: {"candidates":[{"finishReason":"SAFETY","content":{"parts":[null]}}]}\n\n'], 'CONTENT_FILTERED'],
+    ['google-generative-ai', ['data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"text":"private"}]}}]}\n\n'], 'REASONING_ONLY'],
+  ];
+  for (const [api, parts, code] of cases) {
+    const h = harness({ api, fetchImpl: async () => sseResponse(parts) });
+    await assert.rejects(h.run({ request: request(), apiStreaming: true }), error => {
+      assert.equal(error.code, 'STCONTEXT_' + code);
+      assert.doesNotMatch(JSON.stringify(error) + error.message, /private/);
+      return true;
+    });
+  }
+  const jsonFallback = harness({ fetchImpl: async () => Response.json(openai()) });
+  await assert.rejects(jsonFallback.run({ request: request(), apiStreaming: true }), error => {
+    assert.equal(error.code, 'STCONTEXT_INVALID_RESPONSE');
+    assert.match(error.message, /API 流式传输/);
+    return true;
+  });
+  const jsonError = harness({ fetchImpl: async () => Response.json({ error: { code: 'rate_limit_exceeded' } }) });
+  await assert.rejects(jsonError.run({ request: request(), apiStreaming: true }), { code: 'STCONTEXT_RATE_LIMITED' });
+  const oversized = harness({ fetchImpl: async () => sseResponse([new Uint8Array(8 * 1024 * 1024 + 1)]) });
+  await assert.rejects(oversized.run({ request: request(), apiStreaming: true }), { code: 'STCONTEXT_RESPONSE_TOO_LARGE' });
+});
+
+test('SSE streaming refreshes idle timeout on active chunks, times out on stalls and honors cancel', async () => {
+  const encoder = new TextEncoder();
+  const active = harness({
+    profile: { streamIdleTimeoutMs: 70 },
+    fetchImpl: async () => new Response(new ReadableStream({
+      async start(controller) {
+        const lines = [
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"story","arguments":"{\\"body\\":"}}]}}]}\n\n',
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"第"}}]}}]}\n\n',
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"一段\\"}"}}]}}]}\n\n',
+          'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n',
+          'data: [DONE]\n\n',
+        ];
+        for (const line of lines) {
+          await new Promise(resolve => setTimeout(resolve, 25));
+          controller.enqueue(encoder.encode(line));
+        }
+        controller.close();
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  });
+  const ok = await active.run({ request: request(), apiStreaming: true });
+  assert.equal(ok.toolCalls[0].arguments, '{"body":"第一段"}');
+
+  const stalled = harness({
+    profile: { streamIdleTimeoutMs: 40 },
+    fetchImpl: async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"等待中"}}]}\n\n'));
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  });
+  await assert.rejects(stalled.run({ request: request(), apiStreaming: true }), { code: 'STCONTEXT_REQUEST_TIMEOUT' });
+
+  const controller = new AbortController();
+  const cancelled = harness({
+    fetchImpl: async () => new Response(new ReadableStream({
+      start(streamController) {
+        streamController.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"进行中"}}]}\n\n'));
+        setTimeout(() => controller.abort(new Error('流式取消')), 20);
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  });
+  await assert.rejects(cancelled.run({ request: request(), apiStreaming: true, signal: controller.signal }), /流式取消/);
+});
+
+test('actual HTTP SSE works end-to-end for both OpenAI and Gemini compatibility endpoints', async t => {
+  const received = [];
+  const server = createServer(async (req, res) => {
+    const chunks = []; for await (const chunk of req) chunks.push(chunk);
+    received.push({ url: req.url, json: JSON.parse(Buffer.concat(chunks)), headers: req.headers });
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+    if (req.url === '/v1/chat/completions') {
+      res.write('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"h1","type":"function","function":{"name":"story","arguments":"{\\"body\\":"}}]}}]}\n\n');
+      res.write('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"HTTP流式\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n');
+      res.end('data: [DONE]\n\n');
+    } else {
+      res.write('data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"story","args":{"body":"Gemini流式"}}}]}}]}\n\n');
+      res.end('data: {"candidates":[{"finishReason":"STOP"}]}\n\n');
+    }
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const baseURL = 'http://127.0.0.1:' + server.address().port + '/v1';
+
+  const chat = harness({ fetchImpl: globalThis.fetch, profile: { baseURL } });
+  const chatRes = await chat.run({ request: request(), apiStreaming: true });
+  assert.equal(received[0].url, '/v1/chat/completions');
+  assert.equal(received[0].json.stream, true);
+  assert.equal(received[0].headers.accept, 'text/event-stream');
+  assert.equal(chatRes.toolCalls[0].arguments, '{"body":"HTTP流式"}');
+
+  const gem = harness({ api: 'google-generative-ai', fetchImpl: globalThis.fetch, profile: { baseURL } });
+  const gemRes = await gem.run({ request: request(), apiStreaming: true });
+  assert.equal(received[1].url, '/v1/models/story-model:streamGenerateContent?alt=sse');
+  assert.equal(received[1].headers.accept, 'text/event-stream');
+  assert.deepEqual(gemRes.toolCalls[0].arguments, { body: 'Gemini流式' });
+});

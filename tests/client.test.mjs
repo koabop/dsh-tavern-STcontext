@@ -10,7 +10,7 @@ const simplePreset = { prompts: [{ identifier: 'chatHistory', marker: true }],
   prompt_order: [{ character_id: 100001, order: [{ identifier: 'chatHistory', enabled: true }] }] };
 
 // Drive the real client and host entry with a tiny hook scheduler; no DOM or framework dependency.
-function harness({ hostReady = true, initialModel, initialSettings = {}, catalogFailure = false, resolveModelInfo, getStorageLimits, bodyGenerationDefaults } = {}) {
+function harness({ hostReady = true, initialModel, initialSettings = {}, catalogFailure = false, resolveModelInfo, getStorageLimits, bodyGenerationDefaults, requestPreview } = {}) {
   const hooks = [], effects = [], pending = new Set(), timers = new Map(), calls = [], downloads = [], disposers = [];
   let cursor = 0, dirty = true, tree, component, properties, panel, action, overlay, registered, settingsSection, settingsSpec, saved, serial = 0;
   const handlers = new Map();
@@ -54,6 +54,7 @@ function harness({ hostReady = true, initialModel, initialSettings = {}, catalog
       calls.push({ name: name.replace('dsh-tavern-stcontext/', ''), input: structuredClone(input) });
       const promise = Promise.resolve().then(() => {
         assert.ok(JSON.stringify(input ?? {}).length <= 256 * 1024, 'host argument limit');
+        if (requestPreview && name === 'dsh-tavern-stcontext/request') return requestPreview(input);
         return handlers.get(name)(input);
       }).then(value => {
         assert.ok(JSON.stringify(value ?? null).length <= 4 * 1024 * 1024, 'host result limit');
@@ -515,6 +516,25 @@ test('injection checkboxes share the settings draft, save and reload in every pa
   }
 });
 
+test('request preview displays the actual API transport mode', async () => {
+  for (const [apiTransport, expected] of [
+    ['dsh', /本次传输：DSH 原生接口（由宿主管理）/],
+    ['json', /本次传输：兼容接口 · 非流式（JSON）/],
+    ['sse', /本次传输：兼容接口 · 流式（SSE）/],
+  ]) {
+    const text = JSON.stringify({ report: { apiTransport }, request: {} });
+    const h = harness({
+      initialModel: { provider: 'own', model: 'story' },
+      requestPreview: () => ({ createdAt: 1, report: { order: 100001, protocol: 'spreset', apiTransport, warnings: [], blockers: [] }, total: text.length, offset: 0, text }),
+    });
+    try {
+      await h.mount();
+      await h.click('查看本次请求');
+      assert.match(h.text(), expected);
+    } finally { h.destroy(); }
+  }
+});
+
 for (const surface of [false, true, 'settings']) {
   test(`player persona can be loaded, saved and cleared in the ${surface || 'sidebar'} panel`, async () => {
     const h = harness({ initialSettings: { personaDescription: '已保存的玩家设定' } });
@@ -615,4 +635,27 @@ test('late capability responses cannot enable reasoning for a subsequently selec
     await h.click('保存设置');
     assert.deepEqual(h.saved.settings.model, { provider: 'own', model: 'other' });
   } finally { finish({ id: 'story' }); h.destroy(); }
+});
+
+test('API streaming checkbox shares the settings draft, saves and reloads in every panel', async () => {
+  const model = { provider: 'own', model: 'story' };
+  let saved = { model, temperature: .7 };
+  const label = 'API 流式传输';
+  for (const [surface, enabled] of [[false, true], [true, false], ['settings', true]]) {
+    const h = harness({ initialSettings: saved });
+    try {
+      await h.mount(surface);
+      assert.equal(h.checkbox(label).checked, saved.apiStreaming === true);
+      assert.doesNotMatch(h.text(), /有未保存的更改/);
+      await h.field(label, enabled);
+      assert.match(h.text(), /有未保存的更改/);
+      await h.click('保存设置');
+      const expected = { ...saved };
+      if (enabled) expected.apiStreaming = true; else delete expected.apiStreaming;
+      saved = h.saved.settings;
+      assert.deepEqual(saved, expected);
+      assert.match(h.text(), /设置已保存/);
+      assert.doesNotMatch(h.text(), /有未保存的更改/);
+    } finally { h.destroy(); }
+  }
 });
