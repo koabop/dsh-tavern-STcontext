@@ -375,6 +375,49 @@ test('frozen reasoning and budget controls are translated explicitly or rejected
   assert.equal(g.sent.length, 0);
 });
 
+test('Gemini 3+, Gemini 4, latest aliases and Gemma 4 map reasoningEffort to uppercase thinkingLevel', async () => {
+  for (const [model, reasoningEffort, expectedLevel, extraProfile] of [
+    ['gemini-4-carbon', 'medium', 'MEDIUM', {}],
+    ['gemini-4-carbon', 'high', 'HIGH', { thinkingBudgets: { high: 8192 } }],
+    ['models/gemini-4-carbon', 'low', 'LOW', {}],
+    ['proxy-gemini-4-argon', 'low', 'LOW', {}],
+    ['gemini-4-neon', 'xhigh', 'XHIGH', {}],
+    ['gemini-3.1-pro-preview', 'high', 'HIGH', {}],
+    ['gemini-3-flash-preview', 'minimal', 'MINIMAL', {}],
+    ['gemini-flash-latest', 'medium', 'MEDIUM', {}],
+    ['gemini-pro-latest', 'high', 'HIGH', {}],
+    ['gemma-4-31b-it', 'minimal', 'MINIMAL', { models: [{ id: 'gemma-4-31b-it', reasoningEfforts: { minimal: 'MINIMAL', high: 'HIGH' } }] }],
+  ]) {
+    const r = request();
+    r.model = { provider: 'configured', model, reasoningEffort };
+    const h = harness({ api: 'google-generative-ai', profile: extraProfile });
+    await h.run({ request: r });
+    assert.equal(h.sent.length, 1);
+    assert.deepEqual(h.sent[0].json.generationConfig.thinkingConfig, { thinkingLevel: expectedLevel });
+  }
+
+  for (const [model, reasoningEffort] of [
+    ['gemini-4-carbon', 'off'],
+    ['gemini-4-carbon', 'max'],
+  ]) {
+    const r = request();
+    r.model = { provider: 'configured', model, reasoningEffort };
+    const h = harness({ api: 'google-generative-ai' });
+    await assert.rejects(h.run({ request: r }), /无法转换/);
+    assert.equal(h.sent.length, 0);
+  }
+
+  const legacy = request();
+  legacy.model = { provider: 'configured', model: 'gemini-2.5-pro', reasoningEffort: 'high' };
+  const missingBudget = harness({ api: 'google-generative-ai' });
+  await assert.rejects(missingBudget.run({ request: legacy }), /thinkingBudgets/);
+  assert.equal(missingBudget.sent.length, 0);
+
+  const withBudget = harness({ api: 'google-generative-ai', profile: { thinkingBudgets: { high: 16384 } } });
+  await withBudget.run({ request: legacy });
+  assert.deepEqual(withBudget.sent[0].json.generationConfig.thinkingConfig, { thinkingBudget: 16384 });
+});
+
 test('malformed, truncated, refused or noncompliant provider output never becomes a body', async () => {
   for (const reply of [openai({ finish_reason: 'length' }), openai({ finish_reason: 'content_filter' }),
     openai({ message: { content: '普通文本' }, finish_reason: 'stop' }),
