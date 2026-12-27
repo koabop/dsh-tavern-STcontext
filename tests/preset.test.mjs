@@ -112,6 +112,26 @@ test('disabled history marker is explicitly supplemented, never silently omits h
   assert.ok(result.report.warnings.some(text => text.includes('补入完整历史')));
 });
 
+test('assistant prefill is applied only to enabled continuation with a trailing assistant message', () => {
+  const doc = { ...preset(), continue_prefill: true, assistant_prefill: '续写{{char}}：' };
+  const continuation = { ...materials([{ role: 'user', text: '上一轮输入' }, { role: 'assistant', text: '末尾正文' }]), trigger: 'continue' };
+  const compiled = compilePreset(doc, continuation);
+  assert.equal(compiled.request.messages.find(message => message.content.includes('末尾正文')).content, '续写角色：\n\n末尾正文');
+  assert.doesNotThrow(() => compilePreset(doc, continuation));
+  assert.equal(compilePreset({ ...doc, continue_prefill: false }, continuation).request.messages.find(message => message.content.includes('末尾正文')).content, '末尾正文');
+  const userTail = { ...continuation, history: [{ role: 'assistant', text: '旧助手' }, { role: 'user', text: '最后玩家' }] };
+  assert.equal(compilePreset(doc, userTail).request.messages.find(message => message.content === '旧助手').content, '旧助手');
+  const normal = { ...continuation, trigger: 'normal' };
+  assert.equal(compilePreset(doc, normal).request.messages.find(message => message.content === '末尾正文').content, '末尾正文');
+  assert.equal(inspectPreset(doc).blockers.length, 0);
+});
+
+test('assistant prefill does not create an assistant row when continuation history is empty', () => {
+  const doc = { ...preset(), continue_prefill: true, assistant_prefill: '续写：' };
+  const continuation = { ...materials([]), trigger: 'continue' };
+  assert.ok(!compilePreset(doc, continuation).request.messages.some(message => message.content === '续写：'));
+});
+
 test('custom player persona fills its marker verbatim with the preset order and role', () => {
   const doc = preset(), data = materials();
   doc.prompts.push({ identifier: 'personaDescription', name: 'Persona Description', role: 'user', marker: true, content: 'unused marker content' });

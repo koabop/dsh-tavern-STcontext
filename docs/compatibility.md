@@ -24,6 +24,12 @@
 
 插件设置中的非空「玩家设定」按原文填入 `personaDescription`，使用预设指定的顺序和角色；缺少或未启用该占位项时沿用必要材料补入规则。内容按字面材料处理，不展开宏或执行 EJS，也不移除已包含在宿主人物上下文中的玩家资料。留空或仅有空白时沿用原有宿主材料映射。
 
+### 对话续写预填充
+
+预设启用 `continue_prefill` 且当前操作明确标记为 `continue` 时，若可见历史末条是 assistant，插件会将 `assistant_prefill`（按预设宏规则展开）放到该条消息正文前，并以两个换行分隔。普通生成、重生成、未启用续写预填充、末条不是 assistant 或没有历史消息时均不应用。此行为只改本轮发送副本，不改存档楼层。
+
+OpenAI Chat Completions 兼容发送检测到 DeepSeek 服务商或模型 ID，且最终序列化消息末条为 assistant 时，会仅在发送副本中添加 `prefix: true`。其他模型、非 assistant 尾消息以及 Gemini 不添加。DSH 原生消息接口不公开该字段，因此目前只有 OpenAI 兼容发送路径能传递此标记；原生 DSH DeepSeek 发送不自动切换协议。
+
 ### 本轮材料与缓存前缀
 
 - 仅将宿主 `context` 中 `kind=worldbook` 且 `id=tavern:constant-worldbook` 的段识别为固定世界书，经 `worldInfoAfter` 及原有缺失占位项补入规则发送。其他世界书段整体作为本轮材料；宿主已合并的固定与动态内容不按标题或文本猜测拆分。

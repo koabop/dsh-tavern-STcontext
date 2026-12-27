@@ -105,6 +105,7 @@ Copy-Item -LiteralPath '.\lib' -Destination $stcontextTarget -Recurse -Force
 - 只有 SPreset 一条执行路径：ST 基础组装 → 可选的 SPreset 处理函数 → 受限助手事件与请求拦截 → 模型调用 → 助手回包处理与 SPreset 输出格式化。普通 ST 预设的扩展阶段为空操作。具体接口和限制见 [兼容契约](docs/compatibility.md)。
 - 昆仑 IDE 1.2r 直接运行导入文件里的助手脚本，支持工具描述承载上下文及 buffer_content 解包；已删除按脚本指纹解析模板的昆仑专用适配器。测试覆盖更改脚本名称和指纹后的同一行为。
 - **Reverie 1.2** 默认剧情可使用原文件。插件读取命定预设助手 v3.18.1 已保存的字数、人称和语言等设置，运行文件内的「消息后处理」脚本，并向模型传递 `Participant:` 停止串。使用时保持输入噪声关闭，选择非工具尾部。远程助手面板、场外讨论和独立辅助生成超出当前支持范围。[设置与限制](docs/compatibility.md#reverie-12-默认剧情)
+- 支持预设 `continue_prefill` 与 `assistant_prefill`：明确续写且末条可见消息为助手时，将预填充文本放到该消息正文前。DeepSeek OpenAI 兼容请求在末条为 assistant 时发送 `prefix: true`；DSH 原生请求不切换到兼容协议。[续写兼容范围](docs/compatibility.md#对话续写预填充)
 - **创世回廊 v0.86** 无需删除正则末尾空格或停用助手脚本。插件可执行用零延迟回调安装的 `fetch` 包装器，处理非流式正文请求和完整回包；不运行浏览器面板、周期心跳或流式抗截断。
 - 面板不再提供模式选择；旧 adapter 设置自动忽略并在下次保存时移除。不支持的内嵌扩展会报错，不回退到忽略扩展的路径。
 - 支持助手事件、registerMacroLike、本次临时变量、ready/pagehide 生命周期及虚拟 fetch。fetch 只在 QuickJS 内处理一次生成请求/完整回包，没有网络能力，不修改宿主全局 fetch。已知 SPreset 引擎加载器按完整内容指纹映射到内置接口；其他远程加载、DOM 操作、日志上传和工具 action 不执行。

@@ -104,6 +104,21 @@ test('OpenAI dispatch preserves exact history/signatures and converts forced cho
   assert.deepEqual(h.counts(), { nativeCalls: 0, credentialReads: 1 });
 });
 
+test('OpenAI DeepSeek requests mark only a trailing assistant message as a prefix', () => {
+  const r = { model: { provider: 'deepseek-official', model: 'deepseek-chat' }, messages: [
+    { role: 'user', content: '历史输入' }, { role: 'assistant', content: '待续写' },
+  ] };
+  const controls = { model: 'deepseek-chat', maxTokens: 256 };
+  const body = buildProtocolBody({ api: 'openai-completions' }, r, controls);
+  assert.deepEqual(body.messages.at(-1), { role: 'assistant', content: '待续写', prefix: true });
+  assert.deepEqual(r.messages.at(-1), { role: 'assistant', content: '待续写' }, 'source request remains unchanged');
+  const userTail = { ...r, messages: [...r.messages, { role: 'user', content: '本轮输入' }] };
+  assert.ok(!Object.hasOwn(buildProtocolBody({ api: 'openai-completions' }, userTail, controls).messages.at(-1), 'prefix'));
+  const other = { ...r, model: { provider: 'other', model: 'other-model' } };
+  assert.ok(!Object.hasOwn(buildProtocolBody({ api: 'openai-completions' }, other, { model: 'other-model', maxTokens: 256 }).messages.at(-1), 'prefix'));
+  assert.ok(!Object.hasOwn(buildProtocolBody({ api: 'google-generative-ai' }, r, controls).contents.at(-1), 'prefix'));
+});
+
 test('OpenAI captures only the selected model routing before budgeting, without exposing the request to the hook', async () => {
   const probes = [], only = [' alpha ', '', null, 'beta', 'alpha'];
   const h = harness({ profile: { baseURL: 'https://provider.invalid/v1/' },

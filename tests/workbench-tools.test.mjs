@@ -112,7 +112,7 @@ test('private draft inspection pages the candidate under the requested trigger w
   const s = await setup(JSON.stringify(doc)), id = s.privateId;
   const { revision: expectedRevision } = await s.store.workbenchSource({ id });
   const args = { id, expectedRevision, trigger: 'regenerate', limit: 1,
-    operations: [{ op: 'set', path: '/prompts/1/content', value: '{{user}}' }, { op: 'set', path: '/assistant_prefill', value: 'unsupported' }, { op: 'set', path: '/request_images', value: true }] };
+    operations: [{ op: 'set', path: '/prompts/1/content', value: '{{user}}' }, { op: 'set', path: '/assistant_impersonation', value: 'unsupported' }, { op: 'set', path: '/request_images', value: true }] };
   const first = await s.run('patch_private_preset', args);
   assert.equal(first.trigger, 'regenerate'); assert.equal(first.report.blockerCount, 2);
   const next = await s.run('patch_private_preset', { ...args, offset: first.report.nextOffset });
