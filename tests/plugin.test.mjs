@@ -12,6 +12,43 @@ function displayed(reply) {
   return applyRegexOnce(reply.text, reply.regexScripts || [], { placement: 2, depth: 0, channel: 'display' }).text;
 }
 
+test('TRANS-AM 2.3.0: original export, frozen worker replay and headless host display', {
+  skip: !process.env.STCONTEXT_TRANSAM_FIXTURE,
+}, async () => {
+  const f = fixture();
+  const doc = JSON.parse(await readFile(process.env.STCONTEXT_TRANSAM_FIXTURE, 'utf8'));
+  await importPreset(f, doc);
+  const story = '<ta_zh>递出蓝信</ta_zh><ta_hub>{"characters":[],"time":"面板数据"}</ta_hub>' +
+    '<ta_record>蓝信已送达<ta_user_record>敲门</ta_user_record></ta_record>';
+  const history = Array.from({ length: 5 }, (_, i) => [{ role: 'user', text: '旧楼敲门' + i },
+    { role: 'assistant', text: story.replace('递出蓝信', '递出蓝信' + i), turn: i + 1 }]).flat();
+  for (const reason of ['normal', 'regenerate']) {
+    const config = await f.generator.prepare({ reason, gameId: 'test', signal: new AbortController().signal });
+    assert.deepEqual(restoreGenerationConfig(config).document, doc);
+    const reply = await f.generate(() => ({ text: story }), config, { ...materials, history, reason });
+    assert.equal(reply.text, story);
+    assert.match(displayed(reply), /递出蓝信/);
+    assert.doesNotMatch(displayed(reply), /面板数据|独立面板尚未挂载|data-ta-hub-fallback/);
+    const page = await f.call('request', { gameId: 'test' });
+    let preview = page.text;
+    while (preview.length < page.total) preview += (await f.call('request', { gameId: 'test', offset: preview.length })).text;
+    const { report, request } = JSON.parse(preview);
+    assert.deepEqual(report.blockers, []);
+    assert.equal(report.scripts.filter(s => s.kind?.startsWith('transam-')).length, 6);
+    assert.equal(report.transAmHistory.summarized, 5);
+    const text = request.messages.map(m => m.content).join('\n');
+    assert.doesNotMatch(text, /\{\{lastGenerationType\}\}|\{\{roll 1d100\}\}|递出蓝信0|旧楼敲门0/);
+    assert.ok(text.includes('NON-CONTINUE (' + reason + ')'));
+    const pool = text.match(/<ta_roll_pool>([\s\S]*?)<\/ta_roll_pool>/)?.[1];
+    assert.deepEqual([...pool.matchAll(/^R([1-4])=(100|[1-9]\d?)$/gm)].map(m => m[1]), ['1', '2', '3', '4']);
+    assert.match(text, /递出蓝信4/);
+    assert.equal(text.split('面板数据').length - 1, 1);
+    assert.match(text, /【历史摘要】\n蓝信已送达/);
+    assert.match(text, /【历史摘要】\n敲门/);
+  }
+  assert.equal(f.requests, 2);
+});
+
 test('Lyra preserves the source for display, then switches from prose to summary at the next depth', {
   skip: !process.env.STCONTEXT_LYRA_FIXTURE,
 }, async () => {
