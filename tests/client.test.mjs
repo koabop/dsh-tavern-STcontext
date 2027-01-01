@@ -519,10 +519,12 @@ test('injection checkboxes share the settings draft, save and reload in every pa
 test('request preview displays the actual API transport mode', async () => {
   for (const [apiTransport, expected] of [
     ['dsh', /本次传输：DSH 原生接口（由宿主管理）/],
+    ['agy', /本次传输：Antigravity 独立辅助请求/],
     ['json', /本次传输：兼容接口 · 非流式（JSON）/],
     ['sse', /本次传输：兼容接口 · 流式（SSE）/],
   ]) {
-    const text = JSON.stringify({ report: { apiTransport }, request: {} });
+    const text = JSON.stringify({ report: { apiTransport }, request: { system: '编译层标记' },
+      ...(apiTransport === 'agy' && { projectedRequest: { system: '投影层标记' } }) });
     const h = harness({
       initialModel: { provider: 'own', model: 'story' },
       requestPreview: () => ({ createdAt: 1, report: { order: 100001, protocol: 'spreset', apiTransport, warnings: [], blockers: [] }, total: text.length, offset: 0, text }),
@@ -531,8 +533,39 @@ test('request preview displays the actual API transport mode', async () => {
       await h.mount();
       await h.click('查看本次请求');
       assert.match(h.text(), expected);
+      if (apiTransport === 'agy') {
+        assert.match(h.text(), /投影层标记/);
+        assert.doesNotMatch(h.text(), /编译层标记/);
+        await h.choose('预览内容', 'original');
+        assert.match(h.text(), /编译层标记/);
+        assert.doesNotMatch(h.text(), /投影层标记/);
+        await h.choose('预览内容', '');
+        assert.ok(h.text().includes(text));
+      } else assert.match(h.text(), /编译层标记/);
     } finally { h.destroy(); }
   }
+});
+
+test('material scopes and byte limit round trip, defaults keep legacy settings clean', async () => {
+  const h = harness({ initialModel: { provider: 'antigravity', model: 'story' } });
+  try {
+    await h.mount();
+    assert.equal(h.selectValue('宿主材料保护'), 'warn');
+    await h.choose('宿主材料保护', 'recover');
+    await h.field('写作要求和指导', false);
+    await h.field('Antigravity 安全预算（字节）', '100000');
+    await h.click('保存设置');
+    assert.deepEqual(h.saved.settings.materialGroups, ['worldbook', 'state']);
+    assert.equal(h.saved.settings.materialPolicy, 'recover');
+    assert.equal(h.saved.settings.agyByteLimit, 100000);
+    await h.field('写作要求和指导', true);
+    await h.choose('宿主材料保护', 'warn');
+    await h.field('Antigravity 安全预算（字节）', '');
+    await h.click('保存设置');
+    for (const key of ['materialGroups', 'materialPolicy', 'agyByteLimit']) assert.ok(!(key in h.saved.settings));
+    for (const bad of [{ materialPolicy: 'other' }, { materialGroups: [] }, { materialGroups: ['history'] },
+      { agyByteLimit: '16000.1' }, { agyByteLimit: 15999 }, { agyByteLimit: 192001 }]) await assert.rejects(h.host('settings', bad));
+  } finally { h.destroy(); }
 });
 
 for (const surface of [false, true, 'settings']) {

@@ -7,8 +7,12 @@ window.__ModuleLoader__.load({
       inject: ['tavernUi', 'slots'],
       apply(ctx) {
         const ui = ctx.tavernUi, call = (name, args = {}) => ui.callHost('dsh-tavern-stcontext/' + name, args);
+        const materialLabels = { worldbook: '动态世界书及检索结果', writingRequirements: '写作要求和指导', state: '会话状态和变量' };
+        const groupKeys = Object.keys(materialLabels);
         const editableSettings = value => ({
           model: value?.model || null, personaDescription: value?.personaDescription || '',
+          agyByteLimit: String(value?.agyByteLimit ?? ''), materialPolicy: value?.materialPolicy || 'warn',
+          materialGroups: groupKeys.filter(key => !value?.materialGroups || value.materialGroups.includes(key)),
           apiStreaming: value?.apiStreaming === true,
           injectNarrativeDamper: value?.injectNarrativeDamper === true, injectFateDice: value?.injectFateDice === true,
         });
@@ -151,6 +155,7 @@ body[data-ds-dark-theme] .stc-panel{--stc-surface:var(--dsw-specific-input-major
           const [catalog, setCatalog] = React.useState([]), [modelsLoading, setModelsLoading] = React.useState(false), [modelError, setModelError] = React.useState('');
           const [reasoning, setReasoning] = React.useState({ key: '', efforts: [], loading: false, error: '' });
           const [request, setRequest] = React.useState(''), [requestShown, setRequestShown] = React.useState(false);
+          const [layers, setLayers] = React.useState(null), [layer, setLayer] = React.useState('');
           const draftKey = settingsPage ? 'settings' : (close ? 'overlay:' : 'panel:') + (gameId || '');
           const [editor, setEditor] = React.useState(drafts.get(draftKey) || null), [confirmation, setConfirmation] = React.useState(null);
           const editorRef = React.useRef(editor);
@@ -427,6 +432,9 @@ body[data-ds-dark-theme] .stc-panel{--stc-surface:var(--dsw-specific-input-major
               info = part; chunks.push(part.text); offset += part.text.length;
             } while (offset < info.total);
             const text = chunks.join('');
+            const { request: original, projectedRequest } = JSON.parse(text);
+            setLayers(projectedRequest ? { original: JSON.stringify(original, null, 2), projected: JSON.stringify(projectedRequest, null, 2) } : null);
+            setLayer(projectedRequest ? 'projected' : '');
             setReport(info.report); setRequest(text); setRequestShown(true);
           }
           const hostPreset = config?.hostPreset;
@@ -444,6 +452,8 @@ body[data-ds-dark-theme] .stc-panel{--stc-surface:var(--dsw-specific-input-major
             return () => { active = false; };
           }, [reportKey, config?.settings]);
           const activeReport = report || (presetReport.key === reportKey ? presetReport.value : null);
+          const budget = report?.agyBudget, protection = report?.materialProtection;
+          const selectedGroups = settings.materialGroups || groupKeys;
           const modelKey = settings.model?.provider && settings.model?.model
             ? JSON.stringify({ provider: settings.model.provider, model: settings.model.model }) : '';
           const modelOptions = catalog.flatMap(group => group.models.map(model => ({
@@ -554,6 +564,23 @@ body[data-ds-dark-theme] .stc-panel{--stc-surface:var(--dsw-specific-input-major
               ...catalog.filter(group => group.error).map(group => h('p', { key: group.provider, className: 'stc-message stc-error', role: 'alert' }, group.providerName + '：' + group.error)),
               check('API 流式传输', settings.apiStreaming === true, checked => setSettings({ ...settings, apiStreaming: checked }), busy || !config),
               h('p', { className: 'stc-muted' }, '仅影响 OpenAI 和 Gemini 兼容请求。勾选并保存后分段接收（SSE），关闭时接收完整 JSON。DSH 原生请求不变，聊天仍一次性显示正文。'),
+              settings.model?.provider === 'antigravity' && h(React.Fragment, null,
+                h('label', { className: 'stc-field' }, 'Antigravity 安全预算（字节）',
+                  h('input', { type: 'number', 'aria-label': 'Antigravity 安全预算（字节）', className: 'stc-select', min: 16000, max: 192000,
+                    placeholder: '150000', value: settings.agyByteLimit, disabled: busy || !config,
+                    onChange: event => setSettings({ ...settings, agyByteLimit: event.target.value }) })),
+                h('p', { className: 'stc-muted' }, '使用独立辅助请求，以文本模拟输出工具。预算范围 16000–192000，留空默认 150000，含 4096 字节预留。超限停止，不裁剪历史。')),
+              h('label', { className: 'stc-field' }, '宿主材料保护',
+                h('select', { 'aria-label': '宿主材料保护', className: 'stc-select', disabled: busy || !config, value: settings.materialPolicy || 'warn',
+                  onChange: event => setSettings({ ...settings, materialPolicy: event.target.value }) },
+                  h('option', { value: 'warn' }, '仅提示（默认）'), h('option', { value: 'recover' }, '补全未确认的材料'), h('option', { value: 'strict' }, '未确认则停止发送'))),
+              settings.materialPolicy && settings.materialPolicy !== 'warn' && h(React.Fragment, null,
+                h('div', { className: 'stc-row', role: 'group', 'aria-label': '保护范围' }, ...groupKeys.map(key => {
+                  const selected = selectedGroups.includes(key);
+                  return check(materialLabels[key], selected, checked => setSettings({ ...settings,
+                    materialGroups: checked ? [...selectedGroups, key] : selectedGroups.filter(item => item !== key) }), busy || !config || (selected && selectedGroups.length === 1));
+                })),
+                h('p', { className: 'stc-muted' }, settings.materialPolicy === 'recover' ? '仅向发送副本补入宿主提供的原文。预设若已改写或摘要，可能出现重复。' : '选中材料的原文无法确认时，本次请求不会发送。')),
               h('label', { className: 'stc-field' }, '玩家设定',
                 h('textarea', { 'aria-label': '玩家设定', className: 'stc-select', rows: 5, value: settings.personaDescription || '', disabled: busy || !config,
                   placeholder: '填写你扮演的玩家的身份、外貌、性格、背景等',
@@ -602,12 +629,19 @@ body[data-ds-dark-theme] .stc-panel{--stc-surface:var(--dsw-specific-input-major
               h('div', { className: 'stc-card-title' }, h('div', null, h('h3', null, '请求预览'), h('p', { className: 'stc-request-name' }, 'stcontext-request.json')),
                 h('div', { className: 'stc-row' }, h('button', { className: 'stc-button', onClick: () => download('stcontext-request.json', request) }, '下载完整请求'), h('button', { className: 'stc-button stc-quiet', onClick: () => setRequestShown(false) }, '收起'))),
               report?.apiTransport && h('p', { className: 'stc-muted' }, '本次传输：',
-                { dsh: 'DSH 原生接口（由宿主管理）', sse: '兼容接口 · 流式（SSE）', json: '兼容接口 · 非流式（JSON）' }[report.apiTransport]),
+                { dsh: 'DSH 原生接口（由宿主管理）', agy: 'Antigravity 独立辅助请求', sse: '兼容接口 · 流式（SSE）', json: '兼容接口 · 非流式（JSON）' }[report.apiTransport]),
+              protection?.blocked && message(protection.blocked, 'error', 'alert'),
+              protection && !protection.blocked && h('p', { className: 'stc-muted' }, `已补入 ${protection.recovered} 项宿主材料。`),
+              budget && h('p', { className: 'stc-muted' }, `提示词 ${budget.promptBytes} + 预留 ${budget.reserveBytes} / ${budget.byteLimit} 字节`,
+                budget.contextLimit && ` · 估算输入 ${budget.estimatedInputTokens} + 输出 ${budget.outputTokens} + 余量 ${budget.marginTokens} / ${budget.contextLimit} 词元`),
+              budget?.blocked && message('超出安全预算，未发送请求。', 'error', 'alert'),
+              layers && h('label', { className: 'stc-field' }, '预览内容', h('select', { 'aria-label': '预览内容', className: 'stc-select', value: layer, onChange: event => setLayer(event.target.value) },
+                h('option', { value: 'original' }, '原始编译请求'), h('option', { value: 'projected' }, '最终投影请求（发送前）'), h('option', { value: '' }, '完整记录与报告'))),
               typeof report?.outputProcessing?.hostRegex === 'boolean' && h('p', { className: 'stc-muted' },
                 report.outputProcessing.hostRegex
                   ? '宿主额外正则已开启，会继续处理模型历史和聊天显示。两边启用相同规则时可能重复替换。'
                   : '本轮由预设分别处理聊天显示和发送历史。'),
-              h('pre', null, request))));
+              h('pre', null, layers?.[layer] || request))));
         }
         ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section', id: 'dsh-tavern-stcontext', order: 115, label: () => 'STcontext',

@@ -10,6 +10,7 @@ import { listGenerationModels, readGenerationModelReasoning } from './lib/models
 import { compilerMaterials } from './lib/materials.mjs';
 import { createProtocolTransport } from './lib/protocol-transport.mjs';
 import { freezeGenerationConfig, restoreGenerationConfig } from './lib/generation-config.mjs';
+import { generationError } from './lib/errors.mjs';
 
 export const name = 'dsh-tavern-STcontext';
 // DSH Cordis expects service names, not the legacy required/optional shape.
@@ -74,7 +75,7 @@ export function apply(ctx) {
     if (turnRulings) input.turnRulings = turnRulings;
     signal?.throwIfAborted();
     const memoryWarnings = await memory.restore(input, digest(active.document), signal);
-    const { apiStreaming, ...settings } = active.settings;
+    const { apiStreaming, agyByteLimit, ...settings } = active.settings;
     const compiled = await runCompiler('compile', { document: active.document, materials: input, settings }, { signal });
     const report = { ...compiled.report, preset: active.name, presetDigest: compiled.presetDigest, historyMessages: compiled.historyMessages,
       apiTransport: generationTransport(compiled.request, apiStreaming),
@@ -85,12 +86,22 @@ export function apply(ctx) {
     if (rulingWarning) report.warnings.push(rulingWarning);
     if (!projectsDisplay) report.warnings.push('宿主缺少正文双通道接口，聊天将显示未美化的消息源文。');
     if (compiled.scriptState && !memory.available) report.warnings.push('宿主缺少版本化楼层存储，当前预设的聊天脚本状态仅在本轮有效。');
-    const preview = () => JSON.stringify({ report, logicalMessages: compiled.logicalMessages, request: compiled.request }, null, 2);
+    const request = compiled.deliveryRequest ?? compiled.request;
+    let projectedRequest = report.apiTransport === 'agy' ? undefined : compiled.deliveryRequest;
+    const preview = () => JSON.stringify({ report, logicalMessages: compiled.logicalMessages, request: compiled.request, projectedRequest }, null, 2);
     previews.delete(materials.gameId);
     const entry = { json: preview(), report, createdAt: Date.now() };
     previews.set(materials.gameId, entry);
     while (previews.size > 3) previews.delete(previews.keys().next().value);
-    const response = await generateBody({ request: compiled.request, reverieSystemPrompt: compiled.reverieSystemPrompt, apiStreaming, signal });
+    if (report.materialProtection?.blocked) throw generationError('MATERIAL_UNCONFIRMED', report.materialProtection.blocked, 'request');
+    const response = await generateBody({ request, reverieSystemPrompt: compiled.reverieSystemPrompt, apiStreaming, agyByteLimit, signal,
+      onProjection(options, budget) {
+        // Only the plugin-built input, never prepared.config, transport secrets or signal.
+        projectedRequest = options;
+        report.agyBudget = budget;
+        entry.json = preview();
+        entry.createdAt = Math.max(entry.createdAt + 1, Date.now());
+      } });
     signal?.throwIfAborted();
     const result = await runCompiler('output', { document: active.document, response, helperState: compiled.helperState, projectDisplay: false,
       toolNames: (compiled.request.tools || []).map(tool => tool.name) }, { signal });
@@ -103,6 +114,7 @@ export function apply(ctx) {
     if (warnings.length) {
       report.warnings.push(...warnings);
       entry.json = preview();
+      entry.createdAt = Math.max(entry.createdAt + 1, Date.now());
     }
     signal?.throwIfAborted();
     return { text: result.sourceText, ...(regexScripts.length ? { regexScripts } : {}) };

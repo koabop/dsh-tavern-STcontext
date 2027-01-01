@@ -126,6 +126,58 @@ async function importPreset(f, document = preset) {
   await f.call('settings', { model: { provider: 'fixture', model: 'story', reasoningEffort: 'high' } });
 }
 
+test('frozen protection survives normal, failed regeneration and retry, with separate send previews', async () => {
+  const f = fixture();
+  const doc = structuredClone(preset);
+  doc.extensions.SPreset = { FinalRequestProcessing: { enabled: true,
+    script: '({request}) => ({...request, messages: request.messages.filter(m => !m.content.includes("本轮成功检索结果"))})' } };
+  await importPreset(f, doc);
+  const model = { provider: 'antigravity', model: 'story' };
+  await f.call('settings', { model, materialPolicy: 'recover', agyByteLimit: '32000' });
+  const first = await f.prepare();
+  const regen = await f.generator.prepare({ gameId: 'test', reason: 'regenerate', signal: new AbortController().signal });
+  await f.call('settings', { materialPolicy: 'strict', agyByteLimit: 16000 });
+  const sessions = new Set();
+  const respond = request => {
+    sessions.add(request.sessionId);
+    const prompt = request.messages[0].content[0].text;
+    assert.equal(prompt.split('本轮成功检索结果').length - 1, 1);
+    assert.ok(prompt.indexOf('完整历史正文') < prompt.indexOf('【本轮宿主补充材料】'));
+    assert.ok(prompt.indexOf('【本轮宿主补充材料】') < prompt.lastIndexOf(materials.input.text));
+    return { text: '正文' };
+  };
+  await f.generate(respond, first);
+  await assert.rejects(f.generate(request => { respond(request); throw new Error('offline'); }, regen, { ...materials, reason: 'regenerate' }));
+  await f.generate(respond, regen, { ...materials, reason: 'retry' });
+  assert.equal(sessions.size, 3);
+  const preview = async () => JSON.parse((await f.call('request', { gameId: 'test' })).text);
+  const { report, request, projectedRequest } = await preview();
+  assert.equal(report.reason, 'retry');
+  assert.equal(report.agyBudget.byteLimit, 32000);
+  // The fixture's 'constant' is not Tavern's explicit 'tavern:constant-worldbook'.
+  // Both sections belonged to the single message removed by the hook.
+  assert.deepEqual(report.materialProtection.counts.worldbook, { total: 2, missing: 2 });
+  assert.equal(report.materialProtection.recovered, 2);
+  assert.ok(!JSON.stringify(request).includes('本轮成功检索结果'));
+  assert.ok(projectedRequest.messages[0].content[0].text.includes('本轮成功检索结果'));
+  assert.ok(!('sessionId' in projectedRequest) && !('signal' in projectedRequest));
+  await assert.rejects(f.generate(respond, await f.prepare()), { code: 'STCONTEXT_MATERIAL_UNCONFIRMED' });
+  assert.ok((await preview()).report.materialProtection.blocked);
+  await f.call('settings', { materialPolicy: 'recover' });
+  const large = { ...materials, context: [...materials.context, { kind: 'worldbook', text: '新'.repeat(5000) }] };
+  await assert.rejects(f.generate(respond, await f.prepare(), large), { code: 'STCONTEXT_AGY_BYTE_OVERFLOW' });
+  const stopped = await preview();
+  assert.equal(stopped.report.agyBudget.blocked, 'bytes');
+  assert.ok(stopped.projectedRequest.messages[0].content[0].text.includes('新'.repeat(5000)));
+  assert.equal(f.requests, 3);
+  await f.call('settings', { model: { provider: 'fixture', model: 'story' } });
+  await f.generate(options => {
+    assert.ok(options.messages.some(m => m.content[0].text.includes('本轮成功检索结果')));
+    return { text: '原生请求' };
+  }, await f.prepare(), large);
+  assert.equal((await preview()).report.agyBudget, undefined);
+});
+
 const damper = { slot: 'currentStateProjection', origin: 'plugin', plugin: 'dsh-tavern', name: 'narrative-damper', text: '冻结裁定 D {{user}}' };
 const dice = { slot: damper.slot, origin: 'plugin', plugin: 'dsh-tavern-fate-dice', name: 'tavern-plugin:dsh-tavern-fate-dice:fate-dice', text: '冻结骰面 F {{char}}' };
 const both = { injectNarrativeDamper: true, injectFateDice: true };
@@ -534,6 +586,31 @@ test('helper request/response interception survives the real worker boundary and
   assert.equal(preview.report.protocol, 'spreset');
   assert.ok(JSON.parse(preview.text).request.tools[0].name.startsWith('body_'));
   assert.ok(!preview.text.includes('helperState'));
+});
+
+test('Antigravity retries use frozen settings; regeneration uses a fresh auxiliary session', async () => {
+  const f = fixture();
+  await importPreset(f);
+  const model = { provider: 'antigravity', model: 'story' };
+  await f.call('settings', { model });
+  const config = await f.prepare(), sessions = new Set();
+  await f.call('settings', { model: { provider: 'other', model: 'changed' } });
+  const respond = (trigger, text) => request => {
+    assert.equal(request.provider, model.provider);
+    assert.equal(request.purpose, 'stcontext-body');
+    assert.ok(JSON.stringify(request).includes(trigger + '-only'));
+    sessions.add(request.sessionId);
+    return { text, finishReason: { kind: text ? 'stop' : 'error' } };
+  };
+  await assert.rejects(f.generate(respond('normal', ''), config), { code: 'STCONTEXT_GENERATION_INCOMPLETE' });
+  assert.equal(f.requests, 1);
+  assert.equal((await f.generate(respond('normal', '重试正文'), config)).text, '重试正文');
+  await f.call('settings', { model });
+  const regen = await f.generator.prepare({ gameId: 'test', reason: 'regenerate', signal: new AbortController().signal });
+  const out = await f.generate(respond('regenerate', '新正文'), regen, { ...materials, reason: 'regenerate' });
+  assert.equal(out.text, '新正文');
+  assert.equal(sessions.size, 3);
+  assert.equal((await f.call('request', { gameId: 'test' })).report.apiTransport, 'agy');
 });
 
 test('apiStreaming freezes per operation, stays out of compiled requests and records apiTransport in preview', async () => {

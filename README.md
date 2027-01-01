@@ -4,7 +4,7 @@
 
 ## 安装与使用
 
-STcontext v0.10.5 支持 Tavern 插件 API 7 及以上。生成正文还需要宿主提供 `capabilities.bodyGeneration === 1` 和 `bodyGenerator({ prepare, generate })`。更新实际使用的 Tavern Profile 后，请重启酒馆。[上游正文生成接口](https://github.com/flizzywine/dsh-tavern/commit/09620ebe)
+STcontext v0.10.7 支持 Tavern 插件 API 7 及以上。生成正文还需要宿主提供 `capabilities.bodyGeneration === 1` 和 `bodyGenerator({ prepare, generate })`。更新实际使用的 Tavern Profile 后，请重启酒馆。[上游正文生成接口](https://github.com/flizzywine/dsh-tavern/commit/09620ebe)
 
 使用附带 STcontext 的 Tavern 发行包时，在「设置 → DSH Tavern → 插件」启用 STcontext。首次随包安装默认停用，启用后仍可自行选择正文生成方式。已有同名安装的用户可以沿用原来的预设、模型和本局设置。
 
@@ -27,7 +27,14 @@ STcontext v0.10.5 支持 Tavern 插件 API 7 及以上。生成正文还需要�
 
 当前自动生成接口只支持文本输入；本轮带附件时会明确报错，不会忽略附件继续生成。
 
-在 STcontext 面板选择正文模型及其支持的推理强度，生成和重生成均使用此设置。模型选择与预算使用 DSH 的 `llm.prepareCall`、`listProviders`、`listModels`，可选复用 `tokenMeter`。普通请求由 DSH 发送。若预设只额外要求停止串，DSH 的 `deepseek-official` 和 `deepseek-account` 可直接传递。其他服务商的停止串，以及强制工具选择或签名请求，使用下文的 OpenAI 或 Gemini 兼容发送接口，需要公开的 `listConfigurableProviders`、`settings.describe` 和相应的认证配置。兼容发送默认使用非流式完整 JSON；在「生成设置」勾选「API 流式传输」并保存后，兼容发送改用 SSE 分段接收并在全部收完后校验和后处理，聊天仍一次性显示正文。插件负责预算检查、取消和响应校验，宿主负责正文生命周期和结算。
+在 STcontext 面板选择正文模型及其支持的推理强度，生成和重生成均使用此设置。模型选择与预算使用 DSH 的 `llm.prepareCall`、`listProviders`、`listModels`，可选复用 `tokenMeter`。普通请求由 DSH 发送。若预设只额外要求停止串，DSH 的 `deepseek-official` 和 `deepseek-account` 可直接传递。除下述 Antigravity 路径外，其他服务商的停止串，以及强制工具选择或签名请求，使用下文的 OpenAI 或 Gemini 兼容发送接口，需要公开的 `listConfigurableProviders`、`settings.describe` 和相应的认证配置。兼容发送默认使用非流式完整 JSON；在「生成设置」勾选「API 流式传输」并保存后，兼容发送改用 SSE 分段接收并在全部收完后校验和后处理，聊天仍一次性显示正文。插件负责预算检查、取消和响应校验，宿主负责正文生命周期和结算。
+
+**使用 dsh-agy-link**：选择 `antigravity` 服务商的正文模型并保存，确认 agy-link 允许辅助请求（`allowAuxiliary`）。无需额外的 HTTP 地址、API Key 或修改预设。「API 流式传输」开关不影响此路径。使用 Meowssiah 2.1.9-3 时，建议在「生成设置 → 宿主材料保护」选择「补全未确认的材料」，勾选需要的类别并保存。默认仅提示，不补全。
+
+- 每次生成使用独立的 `stcontext-body` 辅助请求。开头连续的系统消息放入 `system`，其余消息、历史调用参数和回执按顺序放入一条用户消息。历史签名只在原请求中校验，不发送给模型；不注册或执行原生工具。
+- 无输出工具或禁用工具时直接接收正文。强制单个工具时要求模型返回 JSON 参数对象；多选或自动模式使用带 `name` 和 `arguments` 的对象，自动模式也允许 `{"text":"正文"}`。每次最多还原一次调用。Meowssiah 2.1 的 `soliumbra_reply` 要求非空 `game_content`，在本地补空 `think_nya`，正文、选项及摘要继续由原预设处理。
+- 文本协议不等价于原生强制工具调用。无效 JSON、参数不符或流中断均拒绝采用，不自动重发或改用主会话。含停止串或不支持的输出参数约束（如 `pattern`）的请求在发送前报错。
+- 对补全、投影后的输入分别检查模型词元预算和 UTF-8 字节预算。Antigravity 默认上限为 150000 字节（含 4096 字节适配预留），可在面板设置为 16000–192000。任一超限都停止发送，不截断、不摘要。此上限是插件的本地保护，不保证下游一定接收。
 
 从 0.2.x 升级后，原有的前台/后台跟随设置需要在面板重新选择并保存。没有选择模型时不会发送正文请求；已选模型不可用时直接报错，不自动切换。模型列表可单独刷新；个别服务商读取失败不会影响其他服务商的模型选择。
 
@@ -56,7 +63,7 @@ Copy-Item -LiteralPath '.\lib' -Destination $stcontextTarget -Recurse -Force
 3. 保存设置并将 STcontext 设为默认正文生成器后，使用宿主的发送、重生成、失败重试和停止按钮。正文提交后继续完成主会话同步和结算，此时停止不会撤销正文。
 4. 可查看或下载本次实际请求。新正文提交后结算失败时，通过宿主重试结算；不会撤掉已提交正文。
 
-生成后打开「查看本次请求」，看 `report.materialDelivery`：宿主本轮未提供非空材料的类别不会列出；`found` 表示在最终请求中找到了该类完整材料的文字，`unconfirmed` 表示逻辑组装时有材料，但在最终请求中无法确认，可对照 `logicalMessages` 和 `request` 查看。告警不阻断生成，不改请求、不补发、不重跑检索，也不改预设或聊天。见[材料检查范围](docs/compatibility.md#材料交付检查)。
+打开「查看本次请求」，在「原始编译请求」「最终投影请求（发送前）」「完整记录与报告」间切换。没有单独投影时直接显示完整记录。`report.materialDelivery` 检查的是补全前的编译结果；`unconfirmed` 可能是预设改写、拆分或省略了材料。开启保护后看 `report.materialProtection` 的逐类统计，使用 Antigravity 时还可查看 `report.agyBudget`。如不希望补入预设可能有意改写的原文，可选择「未确认则停止发送」。见[材料检查范围](docs/compatibility.md#材料交付检查)。
 
 在「生成设置」的「玩家设定」多行输入框中填写玩家的身份、外貌、性格、背景等，点击「保存设置」后对所有会话生效。内容按原文填入预设的 `Persona Description`（`personaDescription`）占位项，沿用其顺序和消息角色，不展开宏或执行脚本。预设缺少或关闭该占位项时，插件会在提示词前部补入并给出提示。留空或清空后保存不额外添加玩家设定；宿主原有角色与玩家材料仍完整保留。玩家设定随每次生成配置一起冻结，生成途中修改只影响后续操作。
 

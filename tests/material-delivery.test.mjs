@@ -112,6 +112,38 @@ test('empty categories are omitted independently, even if a different category i
   check(compilePreset(preset, frame({ ...empty, guidance: guide }), settings).report, { writingRequirements: 'found' });
 });
 
+test('recovery checks host sections individually, preserves nested JSON and never splits a tool batch', () => {
+  const retained = '已保留检索', lost = '遗漏检索 {{user}}', source = frame({ context: [
+    { kind: 'worldbook', id: 'tavern:constant-worldbook', text: constant },
+    { kind: 'worldbook', text: retained }, { kind: 'worldbook', text: lost },
+    { kind: 'guide', text: rule }, { kind: 'other', text: lost },
+  ] });
+  const doc = structuredClone(preset), before = structuredClone(source);
+  const messages = [{ role: 'user', content: '此前的历史' },
+    { ...call('memo', 'a', '{}'), tool_calls: [...call('memo', 'a', '{}').tool_calls, ...call('memo', 'b', '{}').tool_calls] },
+    receipt('memo', 'a', JSON.stringify({ data: JSON.stringify([retained, rule, state]) })),
+    receipt('memo', 'b', source.input.projected)];
+  const tool = { type: 'function', function: { name: 'memo', description: '记录', parameters: { type: 'object' } } };
+  doc.extensions.SPreset = { FinalRequestProcessing: { enabled: true, script: `({request}) => ({...request,...${JSON.stringify({ messages, tools: [tool] })}})` },
+    OutputPreprocessing: { consumeToolCalls: true, toolCallFormatter: { enabled: true, script: '({defaultText}) => defaultText' } } };
+  const compiled = compilePreset(doc, source, { ...settings, materialPolicy: 'recover' });
+  const { deliveryRequest, report } = compiled;
+  assert.deepEqual(compiled.request.messages, messages);
+  assert.deepEqual(source, before);
+  assert.equal(report.materialProtection.recovered, 2);
+  assert.deepEqual(report.materialProtection.counts, { worldbook: { total: 2, missing: 1 },
+    writingRequirements: { total: 3, missing: 2 }, state: { total: 1, missing: 0 } });
+  const copy = deliveryRequest.messages.slice(), [extra] = copy.splice(1, 1);
+  assert.deepEqual(copy, messages);
+  assert.equal(extra.content.split(lost).length, 2);
+  assert.ok(extra.content.includes(guide));
+  for (const text of [constant, retained, rule, state.posture]) assert.ok(!extra.content.includes(text));
+  assert.doesNotMatch(JSON.stringify(report), /probe_secret_/);
+  const scoped = compilePreset(doc, source, { ...settings, materialPolicy: 'strict', materialGroups: ['state'] });
+  assert.equal(scoped.report.materialProtection.blocked, undefined);
+  assert.equal(scoped.deliveryRequest, undefined);
+});
+
 test('Meowssiah 2.1.9-3 retains the constant lore in its tool receipt but drops the other turn materials', {
   skip: !process.env.STCONTEXT_MEOWSSIAH_FIXTURE,
 }, async () => {
